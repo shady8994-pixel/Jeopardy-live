@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multiplayer Jeopardy</title>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    :root {
+      --bg: #0b1026;
+      --panel: #141c3d;
+      --tile: #19286b;
+      --tile-hover: #253b9c;
+      --gold: #facc15;
+      --green: #16a34a;
+      --red: #dc2626;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      min-height: 100vh; display: flex; flex-direction: column;
+    }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 12px 20px; background: var(--panel); border-bottom: 1px solid #263366;
+    }
+    .brand { font-weight: 800; font-size: 1.25rem; color: var(--gold); letter-spacing: 1px; }
+    button {
+      cursor: pointer; border: none; border-radius: 8px; padding: 10px 16px;
+      font-weight: 700; font-size: 0.95rem; transition: 0.15s;
+    }
+    button:active { transform: scale(0.97); }
+    .btn-gold { background: var(--gold); color: #0b1026; }
+    .btn-blue { background: #2563eb; color: white; }
+    .btn-green { background: var(--green); color: white; }
+    .btn-red { background: var(--red); color: white; }
+    .btn-ghost { background: #1e293b; color: var(--text); }
+
+    .container { max-width: 1200px; width: 100%; margin: 0 auto; padding: 20px; flex: 1; }
+    .card {
+      background: var(--panel); border: 1px solid #263366; border-radius: 14px;
+      padding: 24px; max-width: 480px; margin: 40px auto; text-align: center;
+    }
+    input, textarea {
+      width: 100%; padding: 12px; margin: 8px 0 16px; border-radius: 8px;
+      border: 1px solid #334155; background: #0f172a; color: white; font-size: 1rem;
+    }
+
+    /* Host Board */
+    .board {
+      display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; margin-top: 16px;
+    }
+    @media (max-width: 900px) { .board { grid-template-columns: repeat(2, 1fr); } }
+    .cat-header {
+      background: #101942; color: var(--gold); font-weight: 800; text-align: center;
+      padding: 12px 6px; border-radius: 8px; font-size: 0.9rem; border: 1px solid #2b3c85;
+      display: flex; align-items: center; justify-content: center; min-height: 58px;
+    }
+    .tile {
+      background: var(--tile); color: var(--gold); font-weight: 900; font-size: 1.35rem;
+      padding: 20px 8px; border-radius: 8px; text-align: center; cursor: pointer;
+      border: 1px solid #2e44a8;
+    }
+    .tile:hover { background: var(--tile-hover); }
+    .tile.used { opacity: 0.25; pointer-events: none; }
+
+    /* Scoreboard */
+    .scoreboard {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px;
+    }
+    .player-chip {
+      background: var(--panel); border: 1px solid #2b3c85; border-radius: 10px;
+      padding: 10px 14px; display: flex; align-items: center; gap: 10px;
+    }
+    .player-chip.winner { border-color: var(--gold); box-shadow: 0 0 14px rgba(250,204,21,0.4); }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(5, 8, 22, 0.9);
+      display: none; align-items: center; justify-content: center; padding: 20px; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel); border: 2px solid var(--gold); border-radius: 16px;
+      max-width: 720px; width: 100%; padding: 28px; text-align: center;
+    }
+    .clue-q { font-size: 1.6rem; font-weight: 700; margin: 20px 0; line-height: 1.4; }
+    .clue-a {
+      background: #0f172a; border: 1px dashed var(--gold); padding: 12px;
+      border-radius: 8px; color: var(--gold); font-weight: 700; margin-bottom: 20px;
+    }
+
+    /* Player Buzzer View */
+    .buzzer-wrap {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      min-height: 75vh; text-align: center;
+    }
+    .big-buzzer {
+      width: 240px; height: 240px; border-radius: 50%; font-size: 1.8rem; font-weight: 900;
+      margin: 24px 0; box-shadow: 0 12px 30px rgba(0,0,0,0.5); border: 6px solid rgba(255,255,255,0.2);
+    }
+    .buzzer-locked { background: #334155; color: #94a3b8; cursor: not-allowed; }
+    .buzzer-ready { background: var(--green); color: white; animation: pulse 1.2s infinite; }
+    .buzzer-won { background: var(--gold); color: #0b1026; }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.04); }
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">JEOPARDY LIVE</div>
+    <div style="display:flex; gap:8px;">
+      <button class="btn-ghost" onclick="toggleLang()" id="langBtn">العربية</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- LANDING VIEW -->
+    <div id="landingView" class="card">
+      <h2 data-en="Multiplayer Jeopardy" data-ar="لعبة جيوباردي الجماعية">Multiplayer Jeopardy</h2>
+      <p style="color:var(--muted);" data-en="Host reads questions out loud. Friends buzz in on their phones." data-ar="المضيف يقرأ الأسئلة بصوت عالٍ والأصدقاء يضغطون الجرس من هواتفهم.">
+        Host reads questions out loud. Friends buzz in on their phones.
+      </p>
+      <button class="btn-gold" style="width:100%; margin-bottom:18px;" onclick="createGame()" data-en="Create Room (Host)" data-ar="إنشاء غرفة (المضيف)">
+        Create Room (Host)
+      </button>
+      <hr style="border-color:#263366; margin:18px 0;" />
+      <input id="joinCodeInput" placeholder="Room Code (e.g. ABCD)" maxlength="4" style="text-transform:uppercase;" />
+      <input id="playerNameInput" placeholder="Your Name" maxlength="18" />
+      <button class="btn-blue" style="width:100%;" onclick="joinGame()" data-en="Join Room (Player)" data-ar="انضمام للغرفة (لاعب)">
+        Join Room (Player)
+      </button>
+    </div>
+
+    <!-- HOST VIEW -->
+    <div id="hostView" class="hidden">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; background:var(--panel); padding:14px 18px; border-radius:12px;">
+        <div>
+          <span style="color:var(--muted);" data-en="Room Code:" data-ar="رمز الغرفة:">Room Code:</span>
+          <strong id="hostRoomCode" style="font-size:1.5rem; color:var(--gold); margin:0 8px;">----</strong>
+          <button class="btn-ghost" onclick="copyInviteLink()" data-en="Copy Invite Link" data-ar="نسخ رابط الدعوة">Copy Invite Link</button>
+        </div>
+        <button class="btn-ghost" onclick="openEditor()" data-en="Edit Questions (JSON)" data-ar="تعديل الأسئلة">Edit Questions (JSON)</button>
+      </div>
+
+      <div class="scoreboard" id="hostScoreboard"></div>
+      <div class="board" id="jeopardyBoard"></div>
+    </div>
+
+    <!-- PLAYER VIEW -->
+    <div id="playerView" class="hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; background:var(--panel); padding:12px 16px; border-radius:10px;">
+        <strong id="pNameDisplay">Player</strong>
+        <strong style="color:var(--gold); font-size:1.2rem;" id="pScoreDisplay">$0</strong>
+      </div>
+
+      <div class="buzzer-wrap">
+        <div id="pClueMeta" style="color:var(--gold); font-weight:800; font-size:1.2rem;"></div>
+        <div id="pStatusText" style="color:var(--muted); margin-top:8px; font-size:1.1rem;">Waiting for host to pick a question...</div>
+
+        <button id="buzzerBtn" class="big-buzzer buzzer-locked" onclick="sendBuzz()" disabled>WAIT</button>
+
+        <div id="pRevealedBox" class="clue-a hidden" style="max-width:440px; width:100%;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- HOST CLUE MODAL -->
+  <div id="clueModal" class="modal-backdrop">
+    <div class="modal">
+      <div id="mMeta" style="color:var(--gold); font-weight:800;"></div>
+      <div id="mQuestion" class="clue-q"></div>
+      <div id="mAnswer" class="clue-a"></div>
+
+      <div id="mWinnerBanner" class="hidden" style="background:var(--gold); color:#0b1026; padding:12px; border-radius:10px; font-weight:900; font-size:1.2rem; margin-bottom:16px;"></div>
+
+      <div style="display:flex; flex-wrap:wrap; gap:10px; justify-content:center;">
+        <button id="unlockBtn" class="btn-green" onclick="socket.emit('unlockBuzzers')">Unlock Buzzers</button>
+        <button id="correctBtn" class="btn-green hidden" onclick="socket.emit('judgeAnswer', {correct:true})">Correct (+Points)</button>
+        <button id="wrongBtn" class="btn-red hidden" onclick="socket.emit('judgeAnswer', {correct:false})">Wrong (-Points)</button>
+        <button class="btn-blue" onclick="socket.emit('revealToAll')">Reveal to All Phones</button>
+        <button class="btn-ghost" onclick="socket.emit('closeClue')">Back to Board</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CUSTOM QUESTION EDITOR MODAL -->
+  <div id="editorModal" class="modal-backdrop">
+    <div class="modal" style="text-align:left;">
+      <h3 style="color:var(--gold); margin-top:0;">Edit Categories & Questions (JSON)</h3>
+      <textarea id="jsonEditor" rows="14" style="font-family:monospace; font-size:0.85rem;"></textarea>
+      <div style="display:flex; gap:10px; justify-content:flex-end;">
+        <button class="btn-ghost" onclick="closeEditor()">Cancel</button>
+        <button class="btn-gold" onclick="saveEditor()">Save & Reset Board</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const socket = io();
+    let lang = 'en';
+    let currentHostState = null;
+
+    const DEFAULT_CATEGORIES = [
+      {
+        name: "General Knowledge",
+        questions: [
+          { value: 200, question: "What is the largest ocean on Earth?", answer: "The Pacific Ocean" },
+          { value: 400, question: "Which desert is the largest hot desert in the world?", answer: "The Sahara Desert" },
+          { value: 600, question: "How many bones does an adult human body normally have?", answer: "206" },
+          { value: 800, question: "Which country has the most natural lakes in the world?", answer: "Canada" },
+          { value: 1000, question: "Which country is the only one whose national flag is not a rectangle or square?", answer: "Nepal" }
+        ]
+      },
+      {
+        name: "Marvel",
+        questions: [
+          { value: 200, question: "What is the name of the fictional African nation ruled by T'Challa?", answer: "Wakanda" },
+          { value: 400, question: "Which Infinity Stone glows green inside the Eye of Agamotto?", answer: "The Time Stone" },
+          { value: 600, question: "What is the name of Peter Quill's spaceship in Guardians of the Galaxy?", answer: "The Milano" },
+          { value: 800, question: "In Spider-Man: Homecoming, what name does Peter give to the AI inside his suit?", answer: "Karen" },
+          { value: 1000, question: "What is the capital city Ultron lifts into the sky in Avengers: Age of Ultron?", answer: "Novi Grad (Sokovia)" }
+        ]
+      },
+      {
+        name: "Food Origins",
+        questions: [
+          { value: 200, question: "Which country is the birthplace of pizza and pasta?", answer: "Italy" },
+          { value: 400, question: "From which country did the spicy fermented cabbage dish kimchi originate?", answer: "South Korea" },
+          { value: 600, question: "Which Middle Eastern country invented mansaf (lamb cooked in dried yogurt sauce)?", answer: "Jordan" },
+          { value: 800, question: "Which European country did the saffron rice dish paella originate from?", answer: "Spain" },
+          { value: 1000, question: "Which country is the original home of gouda and edam cheeses?", answer: "The Netherlands" }
+        ]
+      },
+      {
+        name: "Anime",
+        questions: [
+          { value: 200, question: "In Dragon Ball Z, what are the seven magical orbs called that summon a dragon?", answer: "Dragon Balls" },
+          { value: 400, question: "In Attack on Titan, who is the main protagonist that transforms into a Titan?", answer: "Eren Yeager" },
+          { value: 600, question: "In Demon Slayer, what is the name of Tanjiro's sister turned into a demon?", answer: "Nezuko" },
+          { value: 800, question: "In My Hero Academia, what are superpowers called that 80% of people have?", answer: "Quirks" },
+          { value: 1000, question: "In Death Note, what fruit is the shinigami Ryuk obsessed with eating?", answer: "Apples" }
+        ]
+      },
+      {
+        name: "Science",
+        questions: [
+          { value: 200, question: "What invisible force keeps planets orbiting the Sun and pulls objects down?", answer: "Gravity" },
+          { value: 400, question: "What is the chemical formula for water?", answer: "H2O" },
+          { value: 600, question: "What do you call an animal that eats both plants and meat?", answer: "An omnivore" },
+          { value: 800, question: "Which planet in our solar system has the shortest day (under 10 hours)?", answer: "Jupiter" },
+          { value: 1000, question: "What process turns a gas directly into a liquid on a cold glass?", answer: "Condensation" }
+        ]
+      },
+      {
+        name: "Animals",
+        questions: [
+          { value: 200, question: "What is the largest living mammal on Earth?", answer: "The blue whale" },
+          { value: 400, question: "What is a group of lions called?", answer: "A pride" },
+          { value: 600, question: "How many legs does a spider have?", answer: "8" },
+          { value: 800, question: "In which marine animal do the males carry the eggs and give birth?", answer: "The seahorse" },
+          { value: 1000, question: "Which farm animal has rectangular pupils giving it 320-degree vision?", answer: "The goat" }
+        ]
+      },
+      {
+        name: "Language & Sayings",
+        questions: [
+          { value: 200, question: "In which country do people commonly say 'Cheers' to mean 'thank you'?", answer: "The United Kingdom" },
+          { value: 400, question: "In which US region do people famously greet groups with 'Howdy, y'all'?", answer: "The Southern US / Texas" },
+          { value: 600, question: "In which East African countries do people say 'Hakuna Matata'?", answer: "Kenya and Tanzania" },
+          { value: 800, question: "In which Central American country do locals say 'Pura Vida' as a greeting?", answer: "Costa Rica" },
+          { value: 1000, question: "Which language gave English the word 'Schadenfreude'?", answer: "German" }
+        ]
+      }
+    ];
+
+    // Auto-fill room code if opened via invite link (?room=XXXX)
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('room')) {
+      document.getElementById('joinCodeInput').value = params.get('room').toUpperCase();
+    }
+
+    function toggleLang() {
+      lang = lang === 'en' ? 'ar' : 'en';
+      document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+      document.getElementById('langBtn').textContent = lang === 'en' ? 'العربية' : 'English';
+      document.querySelectorAll('[data-en]').forEach(el => {
+        el.textContent = el.getAttribute(`data-${lang}`);
+      });
+    }
+
+    function playBeep() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(520, ctx.currentTime);
+        osc.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.18);
+      } catch (e) {}
+    }
+
+    function createGame() {
+      socket.emit('createRoom', { categories: DEFAULT_CATEGORIES });
+    }
+
+    function joinGame() {
+      const code = document.getElementById('joinCodeInput').value;
+      const name = document.getElementById('playerNameInput').value;
+      if (!code || !name) return alert('Enter both room code and your name!');
+      socket.emit('joinRoom', { code, name });
+    }
+
+    function copyInviteLink() {
+      const code = document.getElementById('hostRoomCode').textContent;
+      const url = `${window.location.origin}?room=${code}`;
+      navigator.clipboard.writeText(url);
+      alert('Invite link copied: ' + url);
+    }
+
+    function sendBuzz() {
+      socket.emit('buzzIn');
+    }
+
+    socket.on('errorMsg', (msg) => alert(msg));
+    socket.on('buzzSound', () => playBeep());
+
+    socket.on('roomCreated', ({ code, room }) => {
+      document.getElementById('landingView').classList.add('hidden');
+      document.getElementById('hostView').classList.remove('hidden');
+      document.getElementById('hostRoomCode').textContent = code;
+      renderHost(room);
+    });
+
+    socket.on('hostState', (room) => renderHost(room));
+
+    socket.on('joinedRoom', ({ state }) => {
+      document.getElementById('landingView').classList.add('hidden');
+      document.getElementById('playerView').classList.remove('hidden');
+      renderPlayer(state);
+    });
+
+    socket.on('playerState', (state) => renderPlayer(state));
+
+    function renderHost(room) {
+      currentHostState = room;
+      // Render scoreboard
+      const sb = document.getElementById('hostScoreboard');
+      sb.innerHTML = room.players.length
+        ? room.players.map(p => `
+            <div class="player-chip ${room.currentClue && room.currentClue.winnerId === p.id ? 'winner' : ''}">
+              <strong>${p.name}</strong>
+              <span style="color:var(--gold); font-weight:800;">$${p.score}</span>
+              <button class="btn-ghost" style="padding:4px 8px;" onclick="socket.emit('adjustScore',{playerId:'${p.id}',delta:100})">+100</button>
+              <button class="btn-ghost" style="padding:4px 8px;" onclick="socket.emit('adjustScore',{playerId:'${p.id}',delta:-100})">-100</button>
+            </div>
+          `).join('')
+        : `<span style="color:var(--muted);">Waiting for friends to join with code <b>${room.code}</b>...</span>`;
+
+      // Render 7x5 board
+      const board = document.getElementById('jeopardyBoard');
+      board.style.gridTemplateColumns = `repeat(${room.categories.length}, 1fr)`;
+      let html = '';
+      room.categories.forEach(c => {
+        html += `<div class="cat-header">${c.name}</div>`;
+      });
+      for (let qIdx = 0; qIdx < 5; qIdx++) {
+        room.categories.forEach((c, catIdx) => {
+          const item = c.questions[qIdx];
+          const used = room.usedTiles[`${catIdx}-${qIdx}`];
+          html += `<div class="tile ${used ? 'used' : ''}" onclick="socket.emit('selectTile',{catIdx:${catIdx},qIdx:${qIdx}})">$${item.value}</div>`;
+        });
+      }
+      board.innerHTML = html;
+
+      // Render Clue Modal
+      const modal = document.getElementById('clueModal');
+      if (!room.currentClue) {
+        modal.classList.remove('open');
+        return;
+      }
+      modal.classList.add('open');
+      const clue = room.currentClue;
+      document.getElementById('mMeta').textContent = `${clue.category} — $${clue.value}`;
+      document.getElementById('mQuestion').textContent = clue.question;
+      document.getElementById('mAnswer').textContent = `Answer: ${clue.answer}`;
+
+      const winner = room.players.find(p => p.id === clue.winnerId);
+      const banner = document.getElementById('mWinnerBanner');
+      const unlockBtn = document.getElementById('unlockBtn');
+      const correctBtn = document.getElementById('correctBtn');
+      const wrongBtn = document.getElementById('wrongBtn');
+
+      if (winner) {
+        banner.classList.remove('hidden');
+        banner.textContent = `🔔 ${winner.name} BUZZED IN!`;
+        unlockBtn.classList.add('hidden');
+        correctBtn.classList.remove('hidden');
+        wrongBtn.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+        correctBtn.classList.add('hidden');
+        wrongBtn.classList.add('hidden');
+        unlockBtn.classList.remove('hidden');
+        unlockBtn.textContent = clue.unlocked ? 'Buzzers LIVE (Waiting...)' : 'Unlock Buzzers';
+        unlockBtn.disabled = clue.unlocked;
+      }
+    }
+
+    function renderPlayer(state) {
+      if (state.me) {
+        document.getElementById('pNameDisplay').textContent = state.me.name;
+        document.getElementById('pScoreDisplay').textContent = `$${state.me.score}`;
+      }
+      const clue = state.currentClue;
+      const meta = document.getElementById('pClueMeta');
+      const status = document.getElementById('pStatusText');
+      const btn = document.getElementById('buzzerBtn');
+      const rev = document.getElementById('pRevealedBox');
+
+      if (!clue) {
+        meta.textContent = '';
+        status.textContent = 'Waiting for host to select a tile...';
+        btn.className = 'big-buzzer buzzer-locked';
+        btn.textContent = 'WAIT';
+        btn.disabled = true;
+        rev.classList.add('hidden');
+        return;
+      }
+
+      meta.textContent = `${clue.category} • $${clue.value}`;
+
+      if (clue.revealed) {
+        rev.classList.remove('hidden');
+        rev.innerHTML = `<div style="color:white; margin-bottom:6px;">${clue.question}</div><div>Answer: ${clue.answer}</div>`;
+      } else {
+        rev.classList.add('hidden');
+      }
+
+      if (clue.winnerId) {
+        const isMe = state.me && clue.winnerId === state.me.id;
+        status.textContent = isMe ? 'YOU BUZZED FIRST! Answer out loud!' : `${clue.winnerName} buzzed in first!`;
+        btn.className = isMe ? 'big-buzzer buzzer-won' : 'big-buzzer buzzer-locked';
+        btn.textContent = isMe ? 'YOUR TURN!' : 'LOCKED';
+        btn.disabled = true;
+      } else if (state.me && state.me.lockedOut) {
+        status.textContent = 'You already guessed on this question.';
+        btn.className = 'big-buzzer buzzer-locked';
+        btn.textContent = 'LOCKED OUT';
+        btn.disabled = true;
+      } else if (clue.unlocked) {
+        status.textContent = 'BUZZERS OPEN! TAP NOW!';
+        btn.className = 'big-buzzer buzzer-ready';
+        btn.textContent = 'BUZZ IN!';
+        btn.disabled = false;
+      } else {
+        status.textContent = 'Listen to the host read the question...';
+        btn.className = 'big-buzzer buzzer-locked';
+        btn.textContent = 'LISTEN...';
+        btn.disabled = true;
+      }
+    }
+
+    function openEditor() {
+      document.getElementById('jsonEditor').value = JSON.stringify(currentHostState.categories, null, 2);
+      document.getElementById('editorModal').classList.add('open');
+    }
+    function closeEditor() {
+      document.getElementById('editorModal').classList.remove('open');
+    }
+    function saveEditor() {
+      try {
+        const parsed = JSON.parse(document.getElementById('jsonEditor').value);
+        socket.emit('updateCategories', { categories: parsed });
+        closeEditor();
+      } catch (e) {
+        alert('Invalid JSON format! Check commas and quotes.');
+      }
+    }
+  </script>
+</body>
+</html>
